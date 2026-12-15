@@ -7,7 +7,7 @@ import pytest
 from circuit_verify import compat
 from circuit_verify.agents.runner import NativeSimulationRunner
 from circuit_verify.agents.schemas import AnalogDiagnosticArgs, ExperimentPlan, HypothesisAnalysis, HypothesisEvaluation
-from circuit_verify.agents.workflow import _FinalDiagnosis, investigate
+from circuit_verify.agents.workflow import _FinalDiagnosis, _analog_range_examples, investigate
 from circuit_verify.analysis.spice import analyze_spice
 from pydantic import ValidationError
 
@@ -77,6 +77,9 @@ def test_graph_records_supported_candidate_and_original_is_unchanged(tmp_path, m
     assert result["status"] == "SUPPORTED", result
     assert result["simulation_calls"] == 1
     assert "Human review" in result["suggested_fix"]
+    assert "1591.488 Hz" in result["diagnosis"]
+    assert "aligns with" not in result["diagnosis"]
+    assert "model_rationale_unverified" in result["evidence"][0]
     assert compat.load(original["id"])[0] == original
     assert len(runner.calls) == 1
     assert model.final_calls == 1
@@ -141,6 +144,9 @@ def test_analog_tool_arguments_must_fit_deterministic_spec_range():
     assert AnalogDiagnosticArgs.model_validate(valid, context=context).value == 10
     with pytest.raises(ValidationError, match="specification-derived range"):
         AnalogDiagnosticArgs.model_validate({**valid, "value": 100}, context=context)
+    examples = _analog_range_examples(parsed.model_dump(mode="json"), (1500, 1700))
+    assert examples["C1"]["unit"] == "nF"
+    assert examples["C1"]["valid_value_min"] == pytest.approx(9.362, rel=1e-3)
 
 
 def test_malformed_tool_arguments_recover_with_bounded_retry(tmp_path, monkeypatch):
@@ -216,6 +222,7 @@ def test_retry_budget_exhaustion_uses_no_simulator_calls(tmp_path, monkeypatch):
     assert report["validation_retries"] == 2
     assert report["model_calls"] == 5
     assert not runner.calls
+    assert len(report["rejected_arguments"]) == 3
 
 
 def test_ungrounded_model_calculation_is_excluded(tmp_path, monkeypatch):

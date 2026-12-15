@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -14,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from langgraph.graph import END, START, StateGraph
 
 from circuit_verify import compat
-from circuit_verify.analysis.spice import analyze_spice, spec_value_ranges
+from circuit_verify.analysis.spice import CircuitAnalysis, analyze_spice, spec_value_ranges
 from circuit_verify.agents.ollama import OllamaProvider, OllamaUnavailable
 from circuit_verify.agents.runner import DockerSimulationRunner, SimulationRunner
 from circuit_verify.agents.schemas import (
@@ -53,6 +54,29 @@ def _has_ungrounded_numbers(text: str, allowed: list[float]) -> bool:
     )
 
 
+def _analog_range_examples(analysis: dict, limits: tuple[float, float] | list[float]) -> dict[str, dict[str, Any]]:
+    """Render deterministic SI bounds as directly usable model arguments."""
+    ranges = spec_value_ranges(CircuitAnalysis.model_validate(analysis), limits)
+    components = {part["reference"]: part for part in analysis.get("components", [])}
+    examples: dict[str, dict[str, Any]] = {}
+    for reference, bounds in ranges.items():
+        unit = bounds["unit"]
+        scale = 1e-9 if unit == "F" else 1.0
+        display_unit = "nF" if unit == "F" else "ohm"
+        examples[reference] = {
+            "current_netlist_value": components.get(reference, {}).get("raw_value"),
+            "valid_value_min": bounds["min_si"] / scale,
+            "valid_value_max": bounds["max_si"] / scale,
+            "unit": display_unit,
+            "argument_example": {
+                "component": reference,
+                "value": (bounds["min_si"] + bounds["max_si"]) / (2 * scale),
+                "unit": display_unit,
+            },
+        }
+    return examples
+
+
 class InvestigationState(TypedDict, total=False):
     run_id: str
     model_name: str
@@ -76,6 +100,7 @@ class InvestigationState(TypedDict, total=False):
     supported_candidate: dict[str, Any] | None
     terminal_error: str | None
     validation_feedback: str | None
+    rejected_arguments: list[dict[str, Any]]
     validation_retries: int
     validation_attempts: int
     model_calls: int
@@ -127,7 +152,7 @@ async def investigate(
     async def invoke(chain, prompt):
         nonlocal model_calls
         model_calls += 1
-        return await chain.ainvoke(prompt)
+        return await asyncio.wait_for(chain.ainvoke(prompt), timeout=timeout_seconds)
 
     state: InvestigationState = {
         "run_id": run_id,
@@ -139,6 +164,7 @@ async def investigate(
         "tool_steps": 0,
         "validation_retries": 0,
         "validation_attempts": 0,
+        "rejected_arguments": [],
         "model_calls": 0,
         "started_at": started_at,
     }
@@ -210,6 +236,19 @@ async def investigate(
                     analyze_spice(s["design"], tuple(s["original"]["limits"])),
                     tuple(s["original"]["limits"]),
                 ) if suffix == ".cir" else {},
+                "analog_argument_examples_from_spec_ranges": _analog_range_examples(
+                    s.get("circuit_analysis", {}), tuple(s["original"]["limits"])
+                ) if suffix == ".cir" else {},
+                "valid_analog_argument_choices": [
+                    values["argument_example"]
+                    for values in _analog_range_examples(
+                        s.get("circuit_analysis", {}), tuple(s["original"]["limits"])
+                    ).values()
+                ] if suffix == ".cir" else [],
+                "argument_format_rule": (
+                    "For analog diagnostics, value must be a JSON number without SPICE suffixes, "
+                    "and unit must match the selected value. Copy one complete valid_analog_argument_choices object."
+                ),
                 "simulation_calls_remaining": 3 - s["simulation_calls"],
                 "already_tried": sorted(s["seen"]),
                 "previous_validation_error": s.get("validation_feedback"),
@@ -263,16 +302,22 @@ async def investigate(
                 validated = {"run_id": s["run_id"]}
         except Exception as exc:
             attempts = s.get("validation_attempts", 0) + 1
+            rejected = s.get("rejected_arguments", []) + [{
+                "tool": plan.tool_name, "arguments": plan.arguments, "error": str(exc),
+            }]
             message = (
                 f"Pydantic rejected the proposed arguments: {exc}. "
                 f"Valid component identifiers: {[x['reference'] for x in s.get('circuit_analysis', {}).get('components', [])]}. "
                 f"Parsed component values/units: {[(x['reference'], x['raw_value'], x['unit']) for x in s.get('circuit_analysis', {}).get('components', [])]}. "
                 f"Specification-derived component value ranges: {spec_value_ranges(analyze_spice(s['design'], tuple(s['original']['limits'])), tuple(s['original']['limits'])) if s['original'].get('suffix') == '.cir' else {}}. "
+                f"Use these directly in {plan.tool_name} arguments: {_analog_range_examples(s.get('circuit_analysis', {}), tuple(s['original']['limits'])) if s['original'].get('suffix') == '.cir' else {}}. "
                 f"For proposed fixes, old_text must exactly match a full line; valid examples: {[line for line in s['design'].splitlines() if line.strip()][:8]}. "
-                "For analog diagnostics include component, a positive numeric value, and a unit from "
-                "F/mF/uF/nF/pF/ohm/kohm/Mohm. Correct only the arguments; do not repeat the invalid proposal."
+                "For analog diagnostics, use a JSON number without SPICE suffixes and copy one complete component/value/unit "
+                f"object from these valid derived choices: {[row['argument_example'] for row in _analog_range_examples(s.get('circuit_analysis', {}), tuple(s['original']['limits'])).values()] if s['original'].get('suffix') == '.cir' else []}. "
+                "Correct only the arguments; do not repeat the invalid proposal."
             )
-            update = {"validation_attempts": attempts, "validation_retries": min(attempts, 2)}
+            update = {"validation_attempts": attempts, "validation_retries": min(attempts, 2),
+                      "rejected_arguments": rejected}
             if attempts > 2:
                 return {**update, "terminal_error": "Argument correction retry budget exhausted. " + message}
             return {**update, "validation_feedback": message}
@@ -280,7 +325,10 @@ async def investigate(
         if key in s["seen"]:
             attempts = s.get("validation_attempts", 0) + 1
             message = "Duplicate experiment refused. Select a distinct argument set."
-            update = {"validation_attempts": attempts, "validation_retries": min(attempts, 2)}
+            update = {"validation_attempts": attempts, "validation_retries": min(attempts, 2),
+                      "rejected_arguments": s.get("rejected_arguments", []) + [{
+                          "tool": plan.tool_name, "arguments": plan.arguments, "error": message,
+                      }]}
             if attempts > 2:
                 return {**update, "terminal_error": "Argument correction retry budget exhausted. " + message}
             return {**update, "validation_feedback": message}
@@ -308,10 +356,10 @@ async def investigate(
 
     def collect_measured_evidence(s: InvestigationState) -> dict:
         row = {
-            "hypothesis": s["plan"].hypothesis,
+            "model_hypothesis_unverified": s["plan"].hypothesis,
             "tool": s["plan"].tool_name,
             "arguments": s["validated_arguments"],
-            "rationale": s["plan"].rationale,
+            "model_rationale_unverified": s["plan"].rationale,
             "result": s["tool_result"],
         }
         if s.get("execution_error"):
@@ -366,6 +414,7 @@ async def investigate(
             diagnosis = f"Inconclusive. Final model response was unavailable: {exc}"
         candidate = s.get("supported_candidate")
         status = "SUPPORTED" if candidate else "INCONCLUSIVE"
+        report_hypothesis = s.get("hypothesis")
         if not candidate:
             measured = s.get("original", {}).get("cutoff_hz")
             limits = s.get("original", {}).get("limits")
@@ -376,6 +425,33 @@ async def investigate(
                 )
             else:
                 diagnosis = "INCONCLUSIVE: no validated diagnostic evidence is available, so no root cause is confirmed."
+        elif candidate["tool"] == "run_analog_diagnostic":
+            args = candidate["arguments"]
+            measured = candidate["result"].get("cutoff_hz")
+            low, high = candidate["result"].get("limits", s["original"].get("limits", [None, None]))
+            report_hypothesis = (
+                f"The tested {args['component']} value may correct the measured cutoff failure; "
+                "the candidate run is the evidence for this hypothesis."
+            )
+            if measured is not None:
+                diagnosis = (
+                    f"SUPPORTED: the candidate simulation using {args['component']}={args['value']} {args['unit']} "
+                    f"passed with measured cutoff {measured} Hz against the required {low}–{high} Hz range. "
+                    f"The simulator recorded candidate run {candidate['result'].get('id')}. "
+                    "This supports the tested parameter change for this verification requirement; human review is required before applying it."
+                )
+            else:
+                diagnosis = (
+                    f"SUPPORTED: the candidate analog simulation using {args['component']}={args['value']} {args['unit']} "
+                    f"passed. Candidate run {candidate['result'].get('id')} is the supporting evidence; "
+                    "the measured cutoff was not present in the simulator record."
+                )
+        elif candidate["tool"] == "validate_proposed_fix":
+            args = candidate["arguments"]
+            diagnosis = (
+                f"SUPPORTED: the proposed single-line replacement passed the candidate verification run "
+                f"{candidate['result'].get('id')} for its recorded vectors/specification. Human review is required before applying it."
+            )
         fix = None
         if candidate:
             if candidate["tool"] == "validate_proposed_fix":
@@ -386,13 +462,14 @@ async def investigate(
                 fix = f"Candidate {args['component']}={args['value']} {args['unit']} passed the configured analog check. Human review is required before applying it."
         report = {
             "run_id": s["run_id"], "model": s["model_name"], "status": status,
-            "hypothesis": s.get("hypothesis"), "diagnosis": diagnosis,
+            "hypothesis": report_hypothesis, "diagnosis": diagnosis,
             "evidence": s["evidence"], "simulation_calls": s["simulation_calls"],
             "suggested_fix": fix, "error": s.get("terminal_error"),
             "engineering_analysis": s.get("circuit_analysis", {}),
             "analysis_warning": s.get("analysis_warning"),
             "model_calls": model_calls,
             "validation_retries": s.get("validation_retries", 0),
+            "rejected_arguments": s.get("rejected_arguments", []),
             "latency_seconds": round(time.perf_counter() - started_at, 3),
         }
         _write_report(report)
