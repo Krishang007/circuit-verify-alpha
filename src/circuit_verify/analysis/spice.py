@@ -55,6 +55,10 @@ def parse_spice_components(text: str) -> list[SpiceComponent]:
     components: list[SpiceComponent] = []
     for line_number, original in enumerate(text.splitlines(), start=1):
         line = original.strip()
+        # SPICE treats the first physical line as the netlist title, even if it
+        # begins with the same letter as a device reference.
+        if line_number == 1:
+            continue
         if not line or line.startswith(("*", ";", ".")):
             continue
         tokens = line.split()
@@ -127,3 +131,30 @@ def analyze_spice(text: str, limits_hz: tuple[float, float] | list[float] | None
             )
             return result
     return result
+
+
+def spec_value_ranges(analysis: CircuitAnalysis, limits_hz: tuple[float, float] | list[float]) -> dict[str, dict[str, float | str]]:
+    """Return component SI ranges that satisfy a supported single-pole RC cutoff spec."""
+    if analysis.topology not in {"rc_low_pass", "rc_high_pass"} or not analysis.calculated_measurements:
+        return {}
+    low, high = limits_hz
+    if not (0 < low < high):
+        return {}
+    measurements = analysis.calculated_measurements
+    resistance = float(measurements["resistance_ohm"])
+    capacitance = float(measurements["capacitance_f"])
+    resistor = next(part for part in analysis.components if part.kind == "R")
+    capacitor = next(part for part in analysis.components if part.kind == "C")
+    ranges: dict[str, dict[str, float | str]] = {
+        capacitor.reference: {
+            "min_si": 1.0 / (2.0 * math.pi * resistance * high),
+            "max_si": 1.0 / (2.0 * math.pi * resistance * low),
+            "unit": "F",
+        },
+        resistor.reference: {
+            "min_si": 1.0 / (2.0 * math.pi * capacitance * high),
+            "max_si": 1.0 / (2.0 * math.pi * capacitance * low),
+            "unit": "ohm",
+        },
+    }
+    return ranges

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, ValidationInfo, field_validator, model_validator
 
 
 class StrictModel(BaseModel):
@@ -53,6 +53,20 @@ class AnalogDiagnosticArgs(RunIdArgs):
         if available is not None and value not in available:
             raise ValueError(f"Unknown component {value!r}; available components: {', '.join(available)}")
         return value
+
+    @model_validator(mode="after")
+    def value_within_engineering_range(self, info: ValidationInfo) -> "AnalogDiagnosticArgs":
+        bounds = (info.context or {}).get("value_ranges", {}).get(self.component)
+        if bounds:
+            scale = {"F": 1.0, "mF": 1e-3, "uF": 1e-6, "nF": 1e-9,
+                     "pF": 1e-12, "ohm": 1.0, "kohm": 1e3, "Mohm": 1e6}[self.unit]
+            value_si = self.value * scale
+            if not bounds["min_si"] <= value_si <= bounds["max_si"]:
+                raise ValueError(
+                    f"{self.component} value must be within the specification-derived range "
+                    f"{bounds['min_si']:.8g} to {bounds['max_si']:.8g} {bounds['unit']}"
+                )
+        return self
 
 
 class DigitalVector(StrictModel):

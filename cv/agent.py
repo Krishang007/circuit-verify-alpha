@@ -154,6 +154,12 @@ async def investigate(key, model="qwen3:8b", planner=None, **options):
     """
     if planner is not None:
         return await _investigate_legacy(key, model, planner)
+    # Keep the legacy cv.core run-store override visible to the modular agent
+    # and its MCP tools. Existing callers and tests configure this public ROOT.
+    from circuit_verify import compat
+    from . import core
+
+    compat.ROOT = core.ROOT
     from circuit_verify.agents.workflow import investigate as run_investigation
 
     return await run_investigation(key, model, **options)

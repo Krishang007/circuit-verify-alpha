@@ -27,6 +27,8 @@ python -m pytest -q
 
 The host LangGraph orchestrator uses Ollama through `127.0.0.1` and invokes each additional simulation through a Docker runner (`--network none`, read-only container root, resource limits, temporary design-only mount). Configure the image with `CIRCUIT_VERIFY_SIM_IMAGE` and the model call timeout with `CIRCUIT_VERIFY_OLLAMA_TIMEOUT`. MCP exposes only run-scoped reads and validated diagnostic/repair experiments; there is no arbitrary shell tool.
 
+For supported RC low-pass and high-pass netlists, the analyzer parses actual R/C identifiers and computes cutoff/gain quantities in Python. Agent-selected components must match those parsed identifiers. Invalid arguments receive at most two model correction attempts; those do not consume the three-simulation budget. Unsupported numerical claims are excluded, and a diagnosis stays inconclusive until simulation evidence supports a candidate.
+
 The `examples/` tree is organized into `analog/`, `digital/`, and `faulty/`. Root-level examples remain as compatibility copies for existing workflows. Configuration is in `verify.yaml`. See [docs/architecture.md](docs/architecture.md), [docs/development.md](docs/development.md), [docs/testing.md](docs/testing.md), and [docs/PRD.md](docs/PRD.md).
 
 Native runs execute local trusted inputs; this prototype does not sandbox arbitrary circuits. AI can select only registered diagnostic experiments and cannot set the original verdict or edit specifications, testbenches, or reference models.

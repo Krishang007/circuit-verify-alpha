@@ -13,7 +13,7 @@ from pydantic import Field
 
 from circuit_verify import compat
 from circuit_verify.agents.runner import SimulationRunner
-from circuit_verify.analysis.spice import parse_spice_components
+from circuit_verify.analysis.spice import analyze_spice, parse_spice_components, spec_value_ranges
 from circuit_verify.agents.schemas import (
     AnalogDiagnosticArgs,
     CompareRunsArgs,
@@ -58,18 +58,20 @@ class DiagnosticTools:
             value: Annotated[float, Field(gt=0, le=1_000_000_000)],
             unit: Literal["F", "mF", "uF", "nF", "pF", "ohm", "kohm", "Mohm"],
         ) -> SimulationToolResult:
-            args = AnalogDiagnosticArgs(run_id=run_id, component=component, value=value, unit=unit)
-            record, source = self._failed_source(args.run_id, {".cir"})
-            component_ids = [part.reference for part in parse_spice_components(source.read_text(encoding="utf-8"))]
+            record, source = self._failed_source(run_id, {".cir"})
+            content = source.read_text(encoding="utf-8")
+            parsed = analyze_spice(content, tuple(record["limits"]))
+            component_ids = [part.reference for part in parsed.components]
             args = AnalogDiagnosticArgs.model_validate(
                 {"run_id": run_id, "component": component, "value": value, "unit": unit},
-                context={"components": component_ids},
+                context={"components": component_ids,
+                         "value_ranges": spec_value_ranges(parsed, tuple(record["limits"]))},
             )
             if (args.component.startswith("C") and args.unit not in {"F", "mF", "uF", "nF", "pF"}) or (
                 args.component.startswith("R") and args.unit not in {"ohm", "kohm", "Mohm"}
             ):
                 raise ValueError("Unit must match the selected capacitor or resistor")
-            text = source.read_text(encoding="utf-8")
+            text = content
             pattern = re.compile(rf"(?im)^{re.escape(args.component)}\s+([^\r\n]+)$")
             replacement = f"{args.component} "
             suffix = {"F": "", "mF": "m", "uF": "u", "nF": "n", "pF": "p",
@@ -128,6 +130,13 @@ class DiagnosticTools:
                 raise ValueError("A fix must replace one distinct single-line design fragment")
             record, source = self._failed_source(args.run_id, {".cir", ".vhd", ".v", ".sv"})
             original = source.read_text(encoding="utf-8")
+            available_lines = [line for line in original.splitlines() if line.strip()]
+            if args.old_text not in available_lines:
+                examples = available_lines[:8]
+                raise ValueError(
+                    "old_text must exactly match one full non-empty design line; "
+                    f"valid examples: {examples}"
+                )
             updated, count = re.subn(re.escape(args.old_text), lambda _: args.new_text, original, count=2)
             if count != 1:
                 raise ValueError("The old fragment must match exactly one place in the design")

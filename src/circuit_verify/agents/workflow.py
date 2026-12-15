@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from langgraph.graph import END, START, StateGraph
 
 from circuit_verify import compat
-from circuit_verify.analysis.spice import analyze_spice
+from circuit_verify.analysis.spice import analyze_spice, spec_value_ranges
 from circuit_verify.agents.ollama import OllamaProvider, OllamaUnavailable
 from circuit_verify.agents.runner import DockerSimulationRunner, SimulationRunner
 from circuit_verify.agents.schemas import (
@@ -23,7 +23,6 @@ from circuit_verify.agents.schemas import (
     ExperimentPlan,
     HypothesisAnalysis,
     HypothesisEvaluation,
-    InvestigationReportModel,
     ProposedFixArgs,
 )
 from circuit_verify.agents.tools import DiagnosticTools
@@ -49,7 +48,7 @@ def _grounded_numbers(record: dict, analysis: dict) -> list[float]:
 
 def _has_ungrounded_numbers(text: str, allowed: list[float]) -> bool:
     return any(
-        not any(math.isclose(float(match.group()), known, rel_tol=1e-4, abs_tol=1e-9) for known in allowed)
+        not any(math.isclose(float(match.group()), known, rel_tol=1e-3, abs_tol=1e-9) for known in allowed)
         for match in _NUMBER.finditer(text)
     )
 
@@ -71,6 +70,7 @@ class InvestigationState(TypedDict, total=False):
     evidence: list[dict[str, Any]]
     seen: set[str]
     simulation_calls: int
+    runner_calls_seen: int
     tool_steps: int
     evaluation: HypothesisEvaluation
     supported_candidate: dict[str, Any] | None
@@ -96,6 +96,7 @@ async def investigate(
     model: Any | None = None,
 ) -> dict[str, Any]:
     """Investigate a failed record without changing its original verdict or files."""
+    started_at = time.perf_counter()
     provider = OllamaProvider(timeout_seconds=timeout_seconds)
     if model is None:
         try:
@@ -105,12 +106,22 @@ async def investigate(
                 "run_id": run_id, "model": model_name, "status": "UNAVAILABLE",
                 "hypothesis": None, "diagnosis": "No investigation was run because the local model is unavailable.",
                 "evidence": [], "simulation_calls": 0, "model_calls": 0,
-                "validation_retries": 0, "latency_seconds": 0.0,
+                "validation_retries": 0,
+                "latency_seconds": round(time.perf_counter() - started_at, 3),
                 "suggested_fix": None, "error": str(exc),
             })
     runner = runner or DockerSimulationRunner()
-    tools = DiagnosticTools(runner)
-    started_at = time.perf_counter()
+    simulator_invocations = 0
+
+    class CountingRunner:
+        """Count actual calls across the simulator adapter boundary."""
+
+        def run(self, *args, **kwargs):
+            nonlocal simulator_invocations
+            simulator_invocations += 1
+            return runner.run(*args, **kwargs)
+
+    tools = DiagnosticTools(CountingRunner())
     model_calls = 0
 
     async def invoke(chain, prompt):
@@ -124,11 +135,8 @@ async def investigate(
         "evidence": [],
         "seen": set(),
         "simulation_calls": 0,
+        "runner_calls_seen": 0,
         "tool_steps": 0,
-        "validation_retries": 0,
-        "validation_attempts": 0,
-        "model_calls": 0,
-        "started_at": started_at,
         "validation_retries": 0,
         "validation_attempts": 0,
         "model_calls": 0,
@@ -184,7 +192,8 @@ async def investigate(
         prompt = (
             "Choose exactly one next diagnostic MCP tool and valid JSON arguments. The model must select the experiment. "
             "Use only the listed tools. Each run_analog_diagnostic, run_digital_diagnostic, or validate_proposed_fix "
-            "invocation consumes one of at most three simulator calls, including repair validation. Avoid any "
+            "invocation that reaches the simulator consumes one of at most three simulator calls, including repair validation. "
+            "Argument validation failures do not consume simulator calls. Avoid any "
             "previously tried tool/argument combination. Never alter the original. Select a diagnostic that tests the "
             "hypothesis with measured evidence. The application supplies run_id; do not include it.\n"
             + json.dumps({
@@ -193,6 +202,14 @@ async def investigate(
                 "deterministic_engineering_analysis": s.get("circuit_analysis", {}),
                 "available_tools": available, "prior_evidence": s["evidence"],
                 "valid_component_identifiers": [x["reference"] for x in s.get("circuit_analysis", {}).get("components", [])],
+                "parsed_components_with_values_and_units": [
+                    {"reference": x["reference"], "value_si": x["value_si"], "unit": x["unit"], "raw_value": x["raw_value"]}
+                    for x in s.get("circuit_analysis", {}).get("components", [])
+                ],
+                "spec_compatible_component_value_ranges_si": spec_value_ranges(
+                    analyze_spice(s["design"], tuple(s["original"]["limits"])),
+                    tuple(s["original"]["limits"]),
+                ) if suffix == ".cir" else {},
                 "simulation_calls_remaining": 3 - s["simulation_calls"],
                 "already_tried": sorted(s["seen"]),
                 "previous_validation_error": s.get("validation_feedback"),
@@ -227,11 +244,21 @@ async def investigate(
         try:
             if plan.tool_name == "run_analog_diagnostic":
                 component_ids = [x["reference"] for x in s.get("circuit_analysis", {}).get("components", [])]
-                validated = AnalogDiagnosticArgs.model_validate(args, context={"components": component_ids}).model_dump(mode="json")
+                parsed = analyze_spice(s["design"], tuple(s["original"]["limits"]))
+                ranges = spec_value_ranges(parsed, tuple(s["original"]["limits"]))
+                validated = AnalogDiagnosticArgs.model_validate(
+                    args, context={"components": component_ids, "value_ranges": ranges}
+                ).model_dump(mode="json")
             elif plan.tool_name == "run_digital_diagnostic":
                 validated = DigitalDiagnosticArgs.model_validate(args).model_dump(mode="json")
             elif plan.tool_name == "validate_proposed_fix":
                 validated = ProposedFixArgs.model_validate(args).model_dump(mode="json")
+                available_lines = [line for line in s["design"].splitlines() if line.strip()]
+                if validated["old_text"] not in available_lines:
+                    raise ValueError(
+                        "old_text must exactly match one full non-empty design line. "
+                        f"Valid examples: {available_lines[:8]}"
+                    )
             else:
                 validated = {"run_id": s["run_id"]}
         except Exception as exc:
@@ -239,6 +266,9 @@ async def investigate(
             message = (
                 f"Pydantic rejected the proposed arguments: {exc}. "
                 f"Valid component identifiers: {[x['reference'] for x in s.get('circuit_analysis', {}).get('components', [])]}. "
+                f"Parsed component values/units: {[(x['reference'], x['raw_value'], x['unit']) for x in s.get('circuit_analysis', {}).get('components', [])]}. "
+                f"Specification-derived component value ranges: {spec_value_ranges(analyze_spice(s['design'], tuple(s['original']['limits'])), tuple(s['original']['limits'])) if s['original'].get('suffix') == '.cir' else {}}. "
+                f"For proposed fixes, old_text must exactly match a full line; valid examples: {[line for line in s['design'].splitlines() if line.strip()][:8]}. "
                 "For analog diagnostics include component, a positive numeric value, and a unit from "
                 "F/mF/uF/nF/pF/ohm/kohm/Mohm. Correct only the arguments; do not repeat the invalid proposal."
             )
@@ -260,17 +290,18 @@ async def investigate(
 
     async def execute_mcp_tool(s: InvestigationState) -> dict:
         plan = s["plan"]
-        calls = s["simulation_calls"] + (1 if plan.tool_name in SIMULATION_TOOLS else 0)
         try:
             result = await tools.call(plan.tool_name, s["validated_arguments"])
             error = None
         except Exception as exc:
             result = {"status": "ERROR", "error": str(exc)}
             error = str(exc)
+        calls_made = simulator_invocations - s.get("runner_calls_seen", 0)
         return {
             "tool_result": result,
             "execution_error": error,
-            "simulation_calls": calls,
+            "simulation_calls": s["simulation_calls"] + calls_made,
+            "runner_calls_seen": simulator_invocations,
             "seen": s["seen"] | {_canonical(plan.tool_name, s["validated_arguments"])},
             "tool_steps": s["tool_steps"] + 1,
         }
@@ -318,7 +349,9 @@ async def investigate(
                 "candidate PASS.\n"
                 + json.dumps({"run": s.get("original"), "hypothesis": s.get("hypothesis"),
                               "circuit_analysis": s.get("circuit_analysis"),
-                              "evidence": s["evidence"], "evaluation": s.get("evaluation")}, ensure_ascii=False)
+                              "evidence": s["evidence"],
+                              "evaluation": s["evaluation"].model_dump(mode="json")
+                              if s.get("evaluation") is not None else None}, ensure_ascii=False)
             )
             allowed = _grounded_numbers(s.get("original", {}), s.get("circuit_analysis", {}))
             allowed += _grounded_numbers({}, {"calculated_measurements": {
@@ -333,6 +366,16 @@ async def investigate(
             diagnosis = f"Inconclusive. Final model response was unavailable: {exc}"
         candidate = s.get("supported_candidate")
         status = "SUPPORTED" if candidate else "INCONCLUSIVE"
+        if not candidate:
+            measured = s.get("original", {}).get("cutoff_hz")
+            limits = s.get("original", {}).get("limits")
+            if measured is not None and limits:
+                diagnosis = (
+                    f"INCONCLUSIVE: no candidate correction passed simulation. The original measured cutoff was "
+                    f"{measured} Hz against required limits {limits[0]}–{limits[1]} Hz. No root cause is confirmed."
+                )
+            else:
+                diagnosis = "INCONCLUSIVE: no validated diagnostic evidence is available, so no root cause is confirmed."
         fix = None
         if candidate:
             if candidate["tool"] == "validate_proposed_fix":

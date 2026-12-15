@@ -72,7 +72,8 @@ class DockerSimulationRunner:
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m",
                 "--env", "HOME=/tmp",
                 "--mount", f"type=bind,source={workspace},target=/cv-job",
-                self.image, "python", "-m", "circuit_verify.worker", "/cv-job/request.json",
+                "--entrypoint", "python", self.image,
+                "-m", "circuit_verify.worker", "/cv-job/request.json",
             ]
             try:
                 subprocess.run(command, check=True, capture_output=True, text=True,
