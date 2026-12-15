@@ -1,0 +1,20 @@
+{
+  "id": "40efd90aa99a",
+  "design": "filter.cir",
+  "suffix": ".cir",
+  "engine": "ngspice",
+  "parent": null,
+  "limits": [
+    1500,
+    1700
+  ],
+  "status": "PASS",
+  "replay": "circuit-verify replay 40efd90aa99a",
+  "sha256": "f94e84df4bf63b045255595ac17939bc5ba0064457a0a5b4c23c5627c3dc9bdd",
+  "version": [
+    "******",
+    "** ngspice-44.2 : Circuit level simulation program",
+    "** Compiled with KLU Direct Linear Solver"
+  ],
+  "cutoff_hz": 1591.488
+}

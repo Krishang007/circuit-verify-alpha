@@ -1,0 +1,2 @@
+designs: [examples/filter.cir, examples/detector.vhd, examples/detector.v, examples/detector.sv]
+cutoff_hz: [1500, 1700]

@@ -1,0 +1,27 @@
+name: Verify demo
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  simulations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[agent,test]'
+      - run: docker build -t circuit-verify .
+      - run: |
+          mkdir -p runs
+          docker run --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/runs:/work/runs" circuit-verify run
+      - run: docker run --network none --entrypoint python circuit-verify -m pytest -q -p no:cacheprovider
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verification
+          path: |
+            runs/*/*.json
+            runs/*/*.md
+            runs/*/*.txt

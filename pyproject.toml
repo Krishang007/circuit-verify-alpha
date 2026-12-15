@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "circuit-verify"
+version = "0.1.0a1"
+requires-python = ">=3.12,<3.13"
+dependencies = ["numpy>=2,<3","pyyaml>=6,<7","pydantic>=2,<3","typer>=0.16,<1","cocotb>=2,<3"]
+[project.optional-dependencies]
+agent = ["langgraph>=1,<2","langchain-ollama>=1,<2","mcp>=1.20,<2","httpx[socks]>=0.28,<1"]
+test = ["pytest>=8,<10"]
+[project.scripts]
+circuit-verify = "circuit_verify.cli:app"
+[tool.setuptools]
+package-dir = {"" = "src", "cv" = "cv"}
+packages = [
+  "circuit_verify",
+  "circuit_verify.cli",
+  "circuit_verify.core",
+  "circuit_verify.adapters",
+  "circuit_verify.adapters.analog",
+  "circuit_verify.adapters.digital",
+  "circuit_verify.verification",
+  "circuit_verify.analysis",
+  "circuit_verify.agents",
+  "circuit_verify.agents",
+  "circuit_verify.mcp",
+  "circuit_verify.reporting",
+  "circuit_verify.config",
+  "circuit_verify.utils",
+  "cv",
+]
+
+[tool.pytest.ini_options]
+addopts = "-p no:cacheprovider"
+

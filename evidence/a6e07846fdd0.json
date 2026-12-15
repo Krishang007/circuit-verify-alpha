@@ -1,0 +1,56 @@
+{
+  "id": "a6e07846fdd0",
+  "design": "detector.vhd",
+  "suffix": ".vhd",
+  "engine": "ghdl",
+  "parent": null,
+  "limits": [
+    1500,
+    1700
+  ],
+  "status": "PASS",
+  "replay": "circuit-verify replay a6e07846fdd0",
+  "sha256": "cf8e89d1d5fb43278da9aeacab7d5fbef99f8125950f06b2e16980cde63b2b8c",
+  "version": [
+    "GHDL 5.0.1 (Debian 5.0.1+dfsg-1+b1) [Dunoon edition]",
+    " Compiled with GNAT Version: 14.2.0",
+    " static elaboration, mcode JIT code generator"
+  ],
+  "vectors": [
+    [
+      1,
+      4095
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      1999
+    ],
+    [
+      0,
+      2000
+    ],
+    [
+      0,
+      2001
+    ],
+    [
+      1,
+      4095
+    ],
+    [
+      0,
+      4095
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "seed": 42,
+  "cocotb": "2.1.0",
+  "mismatches": []
+}

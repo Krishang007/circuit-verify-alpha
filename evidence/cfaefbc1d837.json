@@ -1,0 +1,20 @@
+{
+  "id": "cfaefbc1d837",
+  "design": "broken.cir",
+  "suffix": ".cir",
+  "engine": "ngspice",
+  "parent": null,
+  "limits": [
+    1500.0,
+    1700.0
+  ],
+  "status": "FAIL",
+  "replay": "circuit-verify replay cfaefbc1d837",
+  "sha256": "b407e8053e8488ac2b1e77687b6c1eca849a44d724c44c385df215b28907c842",
+  "version": [
+    "******",
+    "** ngspice-44.2 : Circuit level simulation program",
+    "** Compiled with KLU Direct Linear Solver"
+  ],
+  "cutoff_hz": 159.155
+}

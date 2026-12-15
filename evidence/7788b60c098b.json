@@ -1,0 +1,54 @@
+{
+  "id": "7788b60c098b",
+  "design": "detector.v",
+  "suffix": ".v",
+  "engine": "verilator",
+  "parent": null,
+  "limits": [
+    1500,
+    1700
+  ],
+  "status": "PASS",
+  "replay": "circuit-verify replay 7788b60c098b",
+  "sha256": "d83d0766a2b3986949834f0041e587fc2cf99e4d7e8032efdc60ad5f0cbf079e",
+  "version": [
+    "Verilator 5.054 2026-11-01 rev vUNKNOWN-built20261210-bbb60a4 (mod)"
+  ],
+  "vectors": [
+    [
+      1,
+      4095
+    ],
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      1999
+    ],
+    [
+      0,
+      2000
+    ],
+    [
+      0,
+      2001
+    ],
+    [
+      1,
+      4095
+    ],
+    [
+      0,
+      4095
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "seed": 42,
+  "cocotb": "2.1.0",
+  "mismatches": []
+}
